@@ -2,8 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Exports\MasterItemsExport;
+use App\Models\KategoriItem;
 use App\Models\MasterItem;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+use Maatwebsite\Excel\Facades\Excel;
 
 class MasterItemsController extends Controller
 {
@@ -12,7 +16,7 @@ class MasterItemsController extends Controller
         return view('master_items.index.index');
     }
 
-    public function search(Request $request)
+    private function filterQuery(Request $request)
     {
         $kode = $request->kode;
         $nama = $request->nama;
@@ -23,7 +27,20 @@ class MasterItemsController extends Controller
 
         if (!empty($kode)) $data_search = $data_search->where('kode', $kode);
         if (!empty($nama)) $data_search = $data_search->where('nama', 'LIKE', '%' . $nama . '%');
-        if (!empty($hargamin)) $data_search = $data_search->where('harga_beli', '>=', $hargamin)->where('harga_beli', '<=', $hargamax);
+        if (is_numeric($hargamin)) $data_search = $data_search->where('harga_beli', '>=', $hargamin);
+        if (is_numeric($hargamax)) $data_search = $data_search->where('harga_beli', '<=', $hargamax);
+
+        return $data_search;
+    }
+
+    public function exportExcel(Request $request)
+    {
+        return Excel::download(new MasterItemsExport($this->filterQuery($request)), 'master-items.xlsx');
+    }
+
+    public function search(Request $request)
+    {
+        $data_search = $this->filterQuery($request);
 
         $data_search = $data_search->select('kode', 'nama', 'jenis', 'harga_beli', 'laba', 'supplier')->orderBy('id')->get();
 
@@ -39,25 +56,27 @@ class MasterItemsController extends Controller
         if ($method == 'new') {
             $item = [];
         } else {
-            $item = MasterItem::find($id);
+            $item = MasterItem::with('kategoris:id')->find($id);
         }
         $data['item'] = $item;
         $data['method'] = $method;
+        $data['kategoris'] = KategoriItem::orderBy('nama')->get(['id', 'kode', 'nama']);
         return view('master_items.form.index', $data);
     }
 
     public function singleView($kode)
     {
-        $data['data'] = MasterItem::where('kode', $kode)->first();
+        $data['data'] = MasterItem::with('kategoris')->where('kode', $kode)->first();
         return view('master_items.single.index', $data);
     }
 
     public function formSubmit(Request $request, $method, $id = 0)
     {
+        $request->validate(['foto' => 'nullable|image|max:2048', 'kategoris' => 'nullable|array', 'kategoris.*' => 'exists:kategori_items,id']);
+
         if ($method == 'new') {
             $data_item = new MasterItem;
-            $kode = MasterItem::count('id');
-            $kode = $kode + 1;
+            $kode = (int) MasterItem::withTrashed()->max('kode') + 1; // count() reuses codes after deletes
             $kode = str_pad($kode, 5, '0', STR_PAD_LEFT);
             sleep(3);
         } else {
@@ -71,7 +90,14 @@ class MasterItemsController extends Controller
         $data_item->kode = $kode;
         $data_item->supplier = $request->supplier;
         $data_item->jenis = $request->jenis;
+
+        if ($request->hasFile('foto')) {
+            if ($data_item->foto) Storage::disk('public')->delete($data_item->foto);
+            $data_item->foto = $request->file('foto')->store('master-items', 'public');
+        }
+
         $data_item->save();
+        $data_item->kategoris()->sync($request->kategoris ?? []);
 
         return redirect('master-items');
     }
